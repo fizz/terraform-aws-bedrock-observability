@@ -23,7 +23,8 @@ provider "aws" {
 }
 
 module "bedrock_observability" {
-  source = "github.com/fizzorange/terraform-aws-bedrock-observability"
+  source  = "fizz/bedrock-observability/aws"
+  version = "~> 0.1"
 }
 
 # Logging in a second Region. The trail is already multi-Region, so this
@@ -34,7 +35,8 @@ provider "aws" {
 }
 
 module "bedrock_logging_us_west_2" {
-  source = "github.com/fizzorange/terraform-aws-bedrock-observability//modules/invocation-logging"
+  source  = "fizz/bedrock-observability/aws//modules/invocation-logging"
+  version = "~> 0.1"
 
   providers = {
     aws = aws.us_west_2

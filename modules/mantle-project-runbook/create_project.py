@@ -3,8 +3,9 @@
 The Mantle endpoint's OpenAI-compatible projects API is the only way to create
 a project in every partition, so the step signs its requests with SigV4 under
 the automation role. It is idempotent: an active project with the owner's name
-is reused, never duplicated. The project ID is written to SSM Parameter Store,
-where the mantle-attribution submodule reads it.
+is reused, never duplicated. The project carries the owner tag that the
+callers' policies match on. The project ID is written to SSM Parameter Store
+in the same Region, where the mantle-attribution submodule reads it.
 """
 import json
 import urllib.error
@@ -53,10 +54,17 @@ def handler(events, context):
     region_name = session.region_name
     projects_url = f"https://bedrock-mantle.{region_name}.{events['EndpointSuffix']}/v1/organization/projects"
 
+    owner_tag_key = events["OwnerTagKey"]
     project = _find_project(session, region_name, projects_url, project_name)
     created = project is None
     if created:
-        project = _call(session, region_name, "POST", projects_url, {"name": project_name})
+        project = _call(session, region_name, "POST", projects_url,
+                        {"name": project_name, "tags": {owner_tag_key: owner_name}})
+    elif (project.get("tags") or {}).get(owner_tag_key) != owner_name:
+        # A project made before the owner tag existed, or retagged by hand.
+        # The callers' policies allow inference only where this tag names them.
+        project = _call(session, region_name, "POST", f"{projects_url}/{project['id']}",
+                        {"add_tags": {owner_tag_key: owner_name}})
 
     session.client("ssm").put_parameter(
         Name=parameter_name,

@@ -53,6 +53,29 @@ variable "owners" {
   }
 }
 
+variable "regions" {
+  description = "Regions to define the runbook in and make each owner's project in. Null means the provider's Region only. The role is global and serves every Region listed."
+  type        = list(string)
+  default     = null
+
+  validation {
+    condition     = var.regions == null || (length(var.regions) > 0 && length(var.regions) == length(distinct(var.regions)))
+    error_message = "regions must be null, or a non-empty list with no Region twice."
+  }
+}
+
+variable "owner_tag_key" {
+  description = "Tag key that names a project's owner. The mantle-attribution policies allow inference only in projects where this tag names the caller, so both must use the same key."
+  type        = string
+  default     = "BedrockMantleOwner"
+}
+
+variable "role_name" {
+  description = "Name of the automation role. IAM is global, so two instances of this module in one account need different names."
+  type        = string
+  default     = "bedrock-mantle-ensure-project"
+}
+
 variable "tags" {
   description = "Tags applied to every taggable resource."
   type        = map(string)
@@ -70,11 +93,12 @@ data "aws_partition" "current" {}
 data "aws_region" "current" {}
 
 locals {
-  account_id    = data.aws_caller_identity.current.account_id
-  partition     = data.aws_partition.current.partition
-  region        = data.aws_region.current.region
-  role_name     = "bedrock-mantle-ensure-project-${local.region}"
-  parameter_arn = "arn:${local.partition}:ssm:${local.region}:${local.account_id}:parameter${var.parameter_prefix}/*"
+  account_id = data.aws_caller_identity.current.account_id
+  partition  = data.aws_partition.current.partition
+  regions    = toset(coalesce(var.regions, [data.aws_region.current.region]))
+
+  # One association per owner in each Region.
+  owner_regions = { for pair in setproduct(var.owners, local.regions) : "${pair[0]}@${pair[1]}" => { owner = pair[0], region = pair[1] } }
 }
 
 # ---------------------------------------------------------------------------
@@ -82,7 +106,7 @@ locals {
 # ---------------------------------------------------------------------------
 
 resource "aws_iam_role" "automation" {
-  name = local.role_name
+  name = var.role_name
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -93,7 +117,7 @@ resource "aws_iam_role" "automation" {
         Action    = "sts:AssumeRole"
         Condition = {
           StringEquals = { "aws:SourceAccount" = local.account_id }
-          ArnLike      = { "aws:SourceArn" = "arn:${local.partition}:ssm:${local.region}:${local.account_id}:automation-execution/*" }
+          ArnLike      = { "aws:SourceArn" = [for region in sort(local.regions) : "arn:${local.partition}:ssm:${region}:${local.account_id}:automation-execution/*"] }
         }
       },
     ]
@@ -114,14 +138,16 @@ resource "aws_iam_role_policy" "automation" {
         Effect = "Allow"
         # Project responses carry tags, so reading or listing projects also
         # authorizes ListTagsForResource on each project.
-        Action   = ["bedrock-mantle:ListProjects", "bedrock-mantle:GetProject", "bedrock-mantle:CreateProject", "bedrock-mantle:ListTagsForResource"]
-        Resource = "arn:${local.partition}:bedrock-mantle:${local.region}:${local.account_id}:project/*"
+        # UpdateProject and TagResource add the owner tag to a project made
+        # before it.
+        Action   = ["bedrock-mantle:ListProjects", "bedrock-mantle:GetProject", "bedrock-mantle:CreateProject", "bedrock-mantle:UpdateProject", "bedrock-mantle:TagResource", "bedrock-mantle:ListTagsForResource"]
+        Resource = [for region in sort(local.regions) : "arn:${local.partition}:bedrock-mantle:${region}:${local.account_id}:project/*"]
       },
       {
         Sid      = "ProjectParameters"
         Effect   = "Allow"
         Action   = ["ssm:PutParameter"]
-        Resource = local.parameter_arn
+        Resource = [for region in sort(local.regions) : "arn:${local.partition}:ssm:${region}:${local.account_id}:parameter${var.parameter_prefix}/*"]
       },
     ]
   })
@@ -132,6 +158,9 @@ resource "aws_iam_role_policy" "automation" {
 # ---------------------------------------------------------------------------
 
 resource "aws_ssm_document" "this" {
+  for_each = local.regions
+
+  region          = each.key
   name            = var.document_name
   document_type   = "Automation"
   document_format = "YAML"
@@ -164,6 +193,7 @@ resource "aws_ssm_document" "this" {
             NamePrefix      = var.project_name_prefix
             ParameterPrefix = var.parameter_prefix
             EndpointSuffix  = var.endpoint_suffix
+            OwnerTagKey     = var.owner_tag_key
           }
         }
         outputs = [
@@ -179,16 +209,18 @@ resource "aws_ssm_document" "this" {
   tags = var.tags
 }
 
-# One association per owner. With no schedule, State Manager runs the runbook
-# once when the association is created and again when its parameters change.
-# The runbook finds an existing project before it creates one, so a rerun
-# changes nothing. Deleting an association leaves the project and its parameter.
+# One association per owner in each Region. With no schedule, State Manager
+# runs the runbook once when the association is created and again when its
+# parameters change. The runbook finds an existing project before it creates
+# one, so a rerun changes nothing except a missing owner tag. Deleting an
+# association leaves the project and its parameter.
 resource "aws_ssm_association" "owner" {
-  for_each = toset(var.owners)
+  for_each = local.owner_regions
 
-  name             = aws_ssm_document.this.name
-  association_name = "${var.document_name}-${each.key}"
-  parameters       = { Owner = each.key }
+  region           = each.value.region
+  name             = aws_ssm_document.this[each.value.region].name
+  association_name = "${var.document_name}-${each.value.owner}"
+  parameters       = { Owner = each.value.owner }
 }
 
 # ---------------------------------------------------------------------------
@@ -196,8 +228,18 @@ resource "aws_ssm_association" "owner" {
 # ---------------------------------------------------------------------------
 
 output "document_name" {
-  description = "Name of the runbook. Run it with aws ssm start-automation-execution --document-name <name> --parameters Owner=<owner>."
-  value       = aws_ssm_document.this.name
+  description = "Name of the runbook, the same in every Region. Run it with aws ssm start-automation-execution --region <region> --document-name <name> --parameters Owner=<owner>."
+  value       = var.document_name
+}
+
+output "regions" {
+  description = "Regions the runbook is defined in."
+  value       = sort(local.regions)
+}
+
+output "owner_tag_key" {
+  description = "Tag key that names a project's owner."
+  value       = var.owner_tag_key
 }
 
 output "automation_role_arn" {

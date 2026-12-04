@@ -1,0 +1,75 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: terraform fmt
+        run: terraform fmt -check -recursive -diff
+
+      - name: ASCII check
+        run: bash scripts/check-ascii.sh
+
+      - uses: terraform-linters/setup-tflint@v4
+
+      - name: tflint init
+        run: tflint --init
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+
+      - name: tflint
+        run: tflint --recursive --minimum-failure-severity=warning
+
+      - name: shellcheck
+        run: shellcheck scripts/*.sh
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        aws_provider: ["6.0.0", "latest"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_wrapper: false
+
+      - name: Pin the lowest aws provider
+        if: matrix.aws_provider != 'latest'
+        env:
+          PINNED_VERSION: ${{ matrix.aws_provider }}
+        run: |
+          set -euo pipefail
+          if ! grep -qF 'version = ">= 6.0"' versions.tf; then
+            echo "versions.tf has no 'version = \">= 6.0\"' line to rewrite" >&2
+            exit 1
+          fi
+          sed -i "s/version = \">= 6.0\"/version = \"= ${PINNED_VERSION}\"/" versions.tf
+          grep -qF "version = \"= ${PINNED_VERSION}\"" versions.tf
+          grep -n 'version' versions.tf
+
+      - name: terraform init
+        run: terraform init -backend=false
+
+      - name: terraform validate
+        run: terraform validate
+
+      - name: terraform test
+        run: terraform test

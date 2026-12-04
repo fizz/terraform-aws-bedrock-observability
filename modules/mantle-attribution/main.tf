@@ -21,9 +21,13 @@ variable "projects" {
     where the mantle-project-runbook and mantle-projects submodules write it.
     principal_arns lists the IAM principals that own the project; it labels the
     dashboard and the outputs and is not attached to anything.
+    session_name is for owners who share one role with others, such as the users
+    of one IAM Identity Center permission set, where the session name is the user
+    name. Those owners are in shared_role_policy, matched by aws:userid.
   EOT
   type = map(object({
     project_id     = optional(string)
+    session_name   = optional(string)
     principal_arns = list(string)
   }))
   default = {}
@@ -31,6 +35,18 @@ variable "projects" {
   validation {
     condition     = alltrue([for owner in values(var.projects) : owner.project_id != "default"])
     error_message = "The default project cannot belong to an owner. Calls without a project header land in it, so it is the unattributed bucket."
+  }
+
+  validation {
+    condition = alltrue([
+      for owner in values(var.projects) : owner.session_name == null || can(regex("^[A-Za-z0-9_=,.@-]{2,64}$", owner.session_name))
+    ])
+    error_message = "A session_name must be a valid role session name: 2 to 64 letters, digits or _=,.@- characters. Wildcards are not allowed."
+  }
+
+  validation {
+    condition     = length(compact([for owner in values(var.projects) : owner.session_name])) == length(distinct(compact([for owner in values(var.projects) : owner.session_name])))
+    error_message = "Each session_name may belong to one owner only."
   }
 }
 
@@ -119,6 +135,36 @@ locals {
       ]
     })
   }
+
+  # One policy for a role that several owners share. aws:userid is
+  # <role ID>:<session name>, so each owner's Deny applies only to that owner's
+  # sessions, and the last Deny stops every session that has no project.
+  # StringNotLike with several values matches only a value that matches none.
+  session_owners = { for owner, project in var.projects : owner => project.session_name if project.session_name != null }
+
+  shared_role_policy = length(local.session_owners) == 0 ? null : jsonencode({
+    Version = "2012-10-17"
+    Statement = concat(
+      [
+        for index, owner in sort(keys(local.session_owners)) : {
+          Sid         = "MantleOnlyInOwnProject${index}"
+          Effect      = "Deny"
+          Action      = ["bedrock-mantle:CreateInference"]
+          NotResource = [local.project_arns[owner]]
+          Condition   = { StringLike = { "aws:userid" = "*:${local.session_owners[owner]}" } }
+        }
+      ],
+      [
+        {
+          Sid       = "MantleOnlyForSessionsWithAProject"
+          Effect    = "Deny"
+          Action    = ["bedrock-mantle:CreateInference"]
+          Resource  = "*"
+          Condition = { StringNotLike = { "aws:userid" = [for owner in sort(keys(local.session_owners)) : "*:${local.session_owners[owner]}"] } }
+        }
+      ],
+    )
+  })
 
   widget_statistic_period = 3600
 
@@ -222,6 +268,11 @@ output "project_arns" {
 output "caller_policies" {
   description = "IAM policy JSON per owner. Attach each one to that owner's principals; the module attaches nothing."
   value       = local.caller_policies
+}
+
+output "shared_role_policy" {
+  description = "IAM policy JSON for a role shared by the owners that have a session_name, or null when none has one. Attach it to the shared role, or as a customer managed policy of the permission set. Each owner may call Mantle only in its own project, and any other session on the role not at all."
+  value       = local.shared_role_policy
 }
 
 output "owners_by_project_id" {

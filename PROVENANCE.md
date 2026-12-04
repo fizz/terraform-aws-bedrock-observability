@@ -23,3 +23,9 @@ published `hashicorp/aws` and `hashicorp/awscc` provider schemas, and the observ
 of one test call's CloudTrail event and CloudWatch metrics. No private source was read.
 The same leak scan found no organization, customer or person names and no account IDs
 other than the placeholders.
+
+## 1.2.0
+
+`session_name`, `shared_role_policy` and the runbook's `owners` associations were written
+from the public IAM condition-key documentation (`aws:userid`) and the SSM
+`CreateAssociation` API model. No private source was read.

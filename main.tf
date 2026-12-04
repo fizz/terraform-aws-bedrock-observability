@@ -41,5 +41,6 @@ module "mantle_project_runbook" {
   count  = var.create_mantle_project_runbook ? 1 : 0
 
   parameter_prefix = var.mantle_project_parameter_prefix
+  owners           = var.mantle_project_owners
   tags             = var.tags
 }

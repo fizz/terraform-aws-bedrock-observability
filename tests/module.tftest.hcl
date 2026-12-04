@@ -368,6 +368,124 @@ run "mantle_project_runbook" {
   }
 }
 
+run "mantle_shared_role_policy" {
+  command = plan
+
+  module {
+    source = "./modules/mantle-attribution"
+  }
+
+  variables {
+    projects = {
+      alice = { project_id = "proj_alice", session_name = "alice", principal_arns = [] }
+      bob   = { project_id = "proj_bob", session_name = "bob", principal_arns = [] }
+      batch = { project_id = "proj_batch", principal_arns = ["arn:aws:iam::111122223333:role/batch"] }
+    }
+  }
+
+  assert {
+    condition     = length(jsondecode(output.shared_role_policy).Statement) == 3
+    error_message = "One Deny per owner with a session name, and one for every other session."
+  }
+
+  assert {
+    condition = anytrue([
+      for statement in jsondecode(output.shared_role_policy).Statement :
+      statement.Effect == "Deny" &&
+      try(statement.NotResource[0], "") == "arn:aws:bedrock-mantle:us-east-1:111122223333:project/proj_alice" &&
+      try(statement.Condition.StringLike["aws:userid"], "") == "*:alice"
+    ])
+    error_message = "Alice's session must be denied inference outside her own project."
+  }
+
+  assert {
+    condition = anytrue([
+      for statement in jsondecode(output.shared_role_policy).Statement :
+      statement.Effect == "Deny" &&
+      try(statement.Resource, "") == "*" &&
+      try(jsonencode(sort(statement.Condition.StringNotLike["aws:userid"])), "") == jsonencode(["*:alice", "*:bob"])
+    ])
+    error_message = "A session with no project must be denied Mantle inference."
+  }
+
+  assert {
+    condition     = !strcontains(output.shared_role_policy, "proj_batch")
+    error_message = "An owner without a session name has its own role and stays out of the shared policy."
+  }
+}
+
+run "mantle_shared_role_policy_null_without_sessions" {
+  command = plan
+
+  module {
+    source = "./modules/mantle-attribution"
+  }
+
+  variables {
+    projects = {
+      batch = { project_id = "proj_batch", principal_arns = [] }
+    }
+  }
+
+  assert {
+    condition     = output.shared_role_policy == null
+    error_message = "No owner with a session name means no shared-role policy."
+  }
+}
+
+run "mantle_duplicate_session_rejected" {
+  command = plan
+
+  module {
+    source = "./modules/mantle-attribution"
+  }
+
+  variables {
+    projects = {
+      alice  = { project_id = "proj_alice", session_name = "alice", principal_arns = [] }
+      alice2 = { project_id = "proj_alice2", session_name = "alice", principal_arns = [] }
+    }
+  }
+
+  expect_failures = [var.projects]
+}
+
+run "mantle_project_runbook_owners" {
+  command = plan
+
+  module {
+    source = "./modules/mantle-project-runbook"
+  }
+
+  variables {
+    owners = ["alice", "bob"]
+  }
+
+  assert {
+    condition     = length(aws_ssm_association.owner) == 2
+    error_message = "One association per owner runs the runbook on apply."
+  }
+
+  assert {
+    condition     = aws_ssm_association.owner["alice"].parameters["Owner"] == "alice" && aws_ssm_association.owner["alice"].name == "BedrockMantleEnsureProject"
+    error_message = "The association runs the runbook with the owner's name."
+  }
+}
+
+run "mantle_project_runbook_bad_owner_rejected" {
+  command = plan
+
+  module {
+    source = "./modules/mantle-project-runbook"
+  }
+
+  variables {
+    owners = ["Alice Smith"]
+  }
+
+  expect_failures = [var.owners]
+}
+
 run "root_mantle_defaults" {
   command = plan
 

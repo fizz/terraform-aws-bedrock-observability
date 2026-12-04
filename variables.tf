@@ -99,9 +99,10 @@ variable "create_mantle_attribution" {
 }
 
 variable "mantle_projects" {
-  description = "Mantle projects per owner, as in the mantle-attribution submodule. A null project_id is read from Parameter Store."
+  description = "Mantle projects per owner, as in the mantle-attribution submodule. A null project_id is read from Parameter Store. A session_name puts the owner in mantle_shared_role_policy."
   type = map(object({
     project_id     = optional(string)
+    session_name   = optional(string)
     principal_arns = list(string)
   }))
   default = {}
@@ -129,6 +130,12 @@ variable "create_mantle_project_runbook" {
   description = "Create the SSM Automation runbook that creates one Mantle project per owner. Needed in GovCloud, where Terraform cannot create projects. Set to true in only one stack per account and Region."
   type        = bool
   default     = false
+}
+
+variable "mantle_project_owners" {
+  description = "Owners the runbook makes a project for on apply, through one State Manager association each. Needs create_mantle_project_runbook."
+  type        = list(string)
+  default     = []
 }
 
 variable "tags" {

@@ -33,6 +33,11 @@ output "mantle_caller_policies" {
   value       = one(module.mantle_attribution[*].caller_policies)
 }
 
+output "mantle_shared_role_policy" {
+  description = "IAM policy JSON for a role shared by the Mantle owners that have a session_name, or null."
+  value       = one(module.mantle_attribution[*].shared_role_policy)
+}
+
 output "mantle_owners_by_project_id" {
   description = "Owner and principal ARNs per Mantle project ID."
   value       = one(module.mantle_attribution[*].owners_by_project_id)

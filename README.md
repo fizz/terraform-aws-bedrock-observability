@@ -81,6 +81,7 @@ The project is the join key. A call names its project in the `OpenAI-Project` he
 1. Each caller gets one project. The `mantle-projects` submodule creates them with Terraform (commercial Regions). The `mantle-project-runbook` submodule creates them with an SSM Automation runbook (every partition, GovCloud included). Both write the project ID to Parameter Store at `/bedrock-mantle/projects/<owner>`.
 2. `mantle_projects` lists the owners. A null `project_id` is read from Parameter Store.
 3. The `mantle_caller_policies` output holds one Deny per owner: `bedrock-mantle:CreateInference` with `NotResource` set to the owner's project. Attach it to the owner's principals. A Deny wins over any Allow, so the owner's calls can only land in the owner's project.
+   When several owners share one role, such as the users of one IAM Identity Center permission set, give each owner a `session_name` and attach `mantle_shared_role_policy` to the role instead. Each owner's Deny applies only to sessions whose `aws:userid` ends in `:<session_name>`. One more Deny stops every other session on the role, so a user with no project cannot call Mantle. Identity Center sets the session name to the user name.
 4. An alarm fires on any inference in the `default` project. That traffic is unattributed.
 5. An optional dashboard shows tokens per project and model.
 
@@ -99,7 +100,7 @@ module "bedrock_observability" {
 }
 ```
 
-Create a project with the runbook, then apply again so the module reads its ID:
+`mantle_project_owners` makes the apply create the projects: one State Manager association per owner runs the runbook once. Apply again so the module reads the IDs. To run the runbook by hand instead:
 
 ```sh
 aws ssm start-automation-execution --document-name BedrockMantleEnsureProject --parameters Owner=alice
@@ -167,11 +168,12 @@ Only one module may write the invocation logging configuration in each account a
 | `trail_log_group_name` | string | `"/aws/cloudtrail/bedrock-data-events"` | The trail's log group. |
 | `trail_log_retention_days` | number | `90` | Retention of the trail's log group. |
 | `create_mantle_attribution` | bool | `true` | Create the default-project alarm and the caller policy outputs. |
-| `mantle_projects` | map(object) | `{}` | Owner => `{ project_id = optional(string), principal_arns = list(string) }`. |
+| `mantle_projects` | map(object) | `{}` | Owner => `{ project_id = optional(string), session_name = optional(string), principal_arns = list(string) }`. |
 | `mantle_project_parameter_prefix` | string | `"/bedrock-mantle/projects"` | Parameter Store path of project IDs. |
 | `mantle_unattributed_alarm_actions` | list(string) | `[]` | Actions for the default-project alarm. |
 | `create_mantle_dashboard` | bool | `false` | Dashboard of tokens per project. |
 | `create_mantle_project_runbook` | bool | `false` | SSM Automation runbook that creates projects. |
+| `mantle_project_owners` | list(string) | `[]` | Owners the runbook makes a project for on apply. |
 | `tags` | map(string) | `{}` | Tags for every taggable resource. |
 
 ## Outputs
@@ -186,6 +188,7 @@ Only one module may write the invocation logging configuration in each account a
 | `kms_key_arn` | Key that encrypts the log group. |
 | `trail_log_group_name` | Trail log group, or null without Logs delivery. |
 | `mantle_caller_policies` | Deny policy JSON per Mantle owner. |
+| `mantle_shared_role_policy` | Deny policy JSON for a role the session-named owners share, or null. |
 | `mantle_owners_by_project_id` | Owner and principals per Mantle project ID. |
 | `mantle_unattributed_alarm_arn` | Default-project alarm ARN. |
 | `mantle_project_runbook_name` | Runbook name, or null. |

@@ -47,6 +47,12 @@ mock_provider "aws" {
       arn = "arn:aws:s3:::bedrock-data-events-111122223333-us-east-1"
     }
   }
+
+  mock_data "aws_ssm_parameter" {
+    defaults = {
+      insecure_value = "proj_fromparameterstore"
+    }
+  }
 }
 
 mock_provider "time" {}
@@ -220,5 +226,153 @@ run "own_kms_key" {
   assert {
     condition     = aws_cloudwatch_log_group.invocations.kms_key_id == "arn:aws:kms:us-east-1:111122223333:key/mine"
     error_message = "The log group must use the supplied key."
+  }
+}
+
+run "trail_to_cloudwatch_logs_when_asked" {
+  command = plan
+
+  module {
+    source = "./modules/data-events-trail"
+  }
+
+  variables {
+    deliver_to_cloudwatch_logs = true
+  }
+
+  assert {
+    condition     = endswith(aws_cloudtrail.this.cloud_watch_logs_group_arn, ":*")
+    error_message = "The trail must deliver to the log group ARN with the :* stream suffix."
+  }
+
+  assert {
+    condition     = strcontains(aws_iam_role.trail_logs[0].assume_role_policy, "arn:aws:cloudtrail:us-east-1:111122223333:trail/bedrock-data-events")
+    error_message = "The delivery role's trust policy must name the trail."
+  }
+
+  assert {
+    condition     = strcontains(aws_cloudwatch_query_definition.mantle_inferences[0].query_string, "eventName = \"CreateInference\"")
+    error_message = "The saved query must select CreateInference."
+  }
+}
+
+run "trail_without_logs_by_default" {
+  command = plan
+
+  module {
+    source = "./modules/data-events-trail"
+  }
+
+  assert {
+    condition     = length(aws_cloudwatch_log_group.trail) == 0 && aws_cloudtrail.this.cloud_watch_logs_group_arn == null
+    error_message = "No log group and no Logs delivery by default."
+  }
+}
+
+run "mantle_caller_policy_denies_other_projects" {
+  command = plan
+
+  module {
+    source = "./modules/mantle-attribution"
+  }
+
+  variables {
+    projects = {
+      alice = { project_id = "proj_alice", principal_arns = ["arn:aws:iam::111122223333:role/alice"] }
+      bob   = { principal_arns = ["arn:aws:iam::111122223333:role/bob"] }
+    }
+  }
+
+  assert {
+    condition     = jsondecode(output.caller_policies["alice"]).Statement[0].NotResource[0] == "arn:aws:bedrock-mantle:us-east-1:111122223333:project/proj_alice"
+    error_message = "Alice's policy must deny inference outside her own project."
+  }
+
+  assert {
+    condition     = jsondecode(output.caller_policies["alice"]).Statement[0].Effect == "Deny"
+    error_message = "The caller policy must be a Deny."
+  }
+
+  assert {
+    condition     = output.project_arns["bob"] == "arn:aws:bedrock-mantle:us-east-1:111122223333:project/proj_fromparameterstore"
+    error_message = "An owner without project_id must read it from Parameter Store."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.unattributed.dimensions["Project"] == "default"
+    error_message = "The unattributed alarm must watch the default project."
+  }
+}
+
+run "mantle_shared_project_rejected" {
+  command = plan
+
+  module {
+    source = "./modules/mantle-attribution"
+  }
+
+  variables {
+    projects = {
+      alice = { project_id = "proj_same", principal_arns = [] }
+      bob   = { project_id = "proj_same", principal_arns = [] }
+    }
+  }
+
+  expect_failures = [aws_cloudwatch_metric_alarm.unattributed]
+}
+
+run "mantle_default_project_rejected" {
+  command = plan
+
+  module {
+    source = "./modules/mantle-attribution"
+  }
+
+  variables {
+    projects = {
+      alice = { project_id = "default", principal_arns = [] }
+    }
+  }
+
+  expect_failures = [var.projects]
+}
+
+run "mantle_project_runbook" {
+  command = plan
+
+  module {
+    source = "./modules/mantle-project-runbook"
+  }
+
+  assert {
+    condition     = strcontains(aws_iam_role.automation.assume_role_policy, "arn:aws:ssm:us-east-1:111122223333:automation-execution/*")
+    error_message = "The runbook role must trust only automation executions in this account and Region."
+  }
+
+  assert {
+    condition = alltrue([
+      for action in ["bedrock-mantle:ListProjects", "bedrock-mantle:CreateProject", "bedrock-mantle:ListTagsForResource"] :
+      contains(jsondecode(aws_iam_role_policy.automation.policy).Statement[0].Action, action)
+    ])
+    error_message = "The runbook role needs ListProjects, CreateProject and ListTagsForResource."
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.automation.policy).Statement[1].Resource == "arn:aws:ssm:us-east-1:111122223333:parameter/bedrock-mantle/projects/*"
+    error_message = "The runbook may write only under the project parameter prefix."
+  }
+
+  assert {
+    condition     = yamldecode(aws_ssm_document.this.content).mainSteps[0].action == "aws:executeScript"
+    error_message = "The runbook must run a script step, not a Lambda."
+  }
+}
+
+run "root_mantle_defaults" {
+  command = plan
+
+  assert {
+    condition     = length(module.mantle_attribution) == 1 && length(module.mantle_project_runbook) == 0
+    error_message = "Attribution is on by default; the runbook is opt-in."
   }
 }

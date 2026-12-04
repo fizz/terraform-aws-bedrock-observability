@@ -15,9 +15,31 @@ module "data_events_trail" {
   source = "./modules/data-events-trail"
   count  = var.create_data_events_trail ? 1 : 0
 
-  trail_name     = var.trail_name
-  bucket_name    = var.trail_bucket_name
-  resource_types = var.trail_resource_types
-  retention_days = var.trail_retention_days
-  tags           = var.tags
+  trail_name                 = var.trail_name
+  bucket_name                = var.trail_bucket_name
+  resource_types             = var.trail_resource_types
+  retention_days             = var.trail_retention_days
+  deliver_to_cloudwatch_logs = var.trail_to_cloudwatch_logs
+  log_group_name             = var.trail_log_group_name
+  log_retention_days         = var.trail_log_retention_days
+  tags                       = var.tags
+}
+
+module "mantle_attribution" {
+  source = "./modules/mantle-attribution"
+  count  = var.create_mantle_attribution ? 1 : 0
+
+  projects                   = var.mantle_projects
+  project_parameter_prefix   = var.mantle_project_parameter_prefix
+  unattributed_alarm_actions = var.mantle_unattributed_alarm_actions
+  create_dashboard           = var.create_mantle_dashboard
+  tags                       = var.tags
+}
+
+module "mantle_project_runbook" {
+  source = "./modules/mantle-project-runbook"
+  count  = var.create_mantle_project_runbook ? 1 : 0
+
+  parameter_prefix = var.mantle_project_parameter_prefix
+  tags             = var.tags
 }

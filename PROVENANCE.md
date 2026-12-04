@@ -14,3 +14,12 @@ This module was built clean-room on 2026-12-04.
 
 Known limitation: the builder obeyed the fence by instruction. No hook blocked its
 file reads.
+
+## 1.1.0
+
+The Mantle submodules (`mantle-attribution`, `mantle-project-runbook`, `mantle-projects`)
+and the trail's CloudWatch Logs option were written from public AWS documentation, the
+published `hashicorp/aws` and `hashicorp/awscc` provider schemas, and the observed shape
+of one test call's CloudTrail event and CloudWatch metrics. No private source was read.
+The same leak scan found no organization, customer or person names and no account IDs
+other than the placeholders.

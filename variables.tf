@@ -74,8 +74,65 @@ variable "trail_retention_days" {
   default     = 365
 }
 
+variable "trail_to_cloudwatch_logs" {
+  description = "Also deliver the data-events trail to CloudWatch Logs, with saved queries that list Mantle callers. Log ingestion is billed per GB."
+  type        = bool
+  default     = false
+}
+
+variable "trail_log_group_name" {
+  description = "Name of the trail's log group."
+  type        = string
+  default     = "/aws/cloudtrail/bedrock-data-events"
+}
+
+variable "trail_log_retention_days" {
+  description = "Retention in days for the trail's log group."
+  type        = number
+  default     = 90
+}
+
+variable "create_mantle_attribution" {
+  description = "Create the Mantle attribution resources: an alarm on traffic in the default project, caller policy outputs, and an optional dashboard. Set to true in only one stack per account and Region."
+  type        = bool
+  default     = true
+}
+
+variable "mantle_projects" {
+  description = "Mantle projects per owner, as in the mantle-attribution submodule. A null project_id is read from Parameter Store."
+  type = map(object({
+    project_id     = optional(string)
+    principal_arns = list(string)
+  }))
+  default = {}
+}
+
+variable "mantle_project_parameter_prefix" {
+  description = "Parameter Store path that holds one Mantle project ID per owner."
+  type        = string
+  default     = "/bedrock-mantle/projects"
+}
+
+variable "mantle_unattributed_alarm_actions" {
+  description = "Alarm actions for Mantle traffic in the default project."
+  type        = list(string)
+  default     = []
+}
+
+variable "create_mantle_dashboard" {
+  description = "Create a CloudWatch dashboard of Mantle tokens per project."
+  type        = bool
+  default     = false
+}
+
+variable "create_mantle_project_runbook" {
+  description = "Create the SSM Automation runbook that creates one Mantle project per owner. Needed in GovCloud, where Terraform cannot create projects. Set to true in only one stack per account and Region."
+  type        = bool
+  default     = false
+}
+
 variable "tags" {
-  description = "Tags applied to every taggable resource in both submodules."
+  description = "Tags applied to every taggable resource in every submodule."
   type        = map(string)
   default     = {}
 }

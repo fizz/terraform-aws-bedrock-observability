@@ -42,6 +42,17 @@ variable "endpoint_suffix" {
   default     = "api.aws"
 }
 
+variable "owners" {
+  description = "Owners to make a project for on apply. Each gets a State Manager association that runs the runbook once when it is created. Empty means the runbook is only defined, and is run by hand."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for owner in var.owners : can(regex("^[a-z0-9][a-z0-9-]{0,39}$", owner))])
+    error_message = "Each owner must be lowercase letters, digits and hyphens, 40 characters at most, as the runbook requires."
+  }
+}
+
 variable "tags" {
   description = "Tags applied to every taggable resource."
   type        = map(string)
@@ -166,6 +177,18 @@ resource "aws_ssm_document" "this" {
   })
 
   tags = var.tags
+}
+
+# One association per owner. With no schedule, State Manager runs the runbook
+# once when the association is created and again when its parameters change.
+# The runbook finds an existing project before it creates one, so a rerun
+# changes nothing. Deleting an association leaves the project and its parameter.
+resource "aws_ssm_association" "owner" {
+  for_each = toset(var.owners)
+
+  name             = aws_ssm_document.this.name
+  association_name = "${var.document_name}-${each.key}"
+  parameters       = { Owner = each.key }
 }
 
 # ---------------------------------------------------------------------------

@@ -24,8 +24,16 @@ of one test call's CloudTrail event and CloudWatch metrics. No private source wa
 The same leak scan found no organization, customer or person names and no account IDs
 other than the placeholders.
 
-## 1.2.0
+## 2.0.0
+
+1.2.0 was never released; its changes ship in 2.0.0.
 
 `session_name`, `shared_role_policy` and the runbook's `owners` associations were written
 from the public IAM condition-key documentation (`aws:userid`) and the SSM
-`CreateAssociation` API model. No private source was read.
+`CreateAssociation` API model.
+
+The owner-tag fence and the `regions` input were written from the public Service
+Authorization Reference for `bedrock-mantle` (`aws:ResourceTag`, `aws:TagKeys`), the
+Bedrock project tagging documentation, and the `region` argument of `hashicorp/aws` 6.
+No private source was read. The same leak scan found no organization, customer or person
+names and no account IDs other than the placeholders.

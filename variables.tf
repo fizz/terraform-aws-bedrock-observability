@@ -99,13 +99,25 @@ variable "create_mantle_attribution" {
 }
 
 variable "mantle_projects" {
-  description = "Mantle projects per owner, as in the mantle-attribution submodule. A null project_id is read from Parameter Store. A session_name puts the owner in mantle_shared_role_policy."
+  description = "Mantle callers per owner, as in the mantle-attribution submodule. project_ids maps a Region to a project ID; a Region left out is read from Parameter Store in that Region. A session_name puts the owner in mantle_shared_role_policy."
   type = map(object({
-    project_id     = optional(string)
+    project_ids    = optional(map(string), {})
     session_name   = optional(string)
     principal_arns = list(string)
   }))
   default = {}
+}
+
+variable "mantle_regions" {
+  description = "Regions where Mantle owners have projects: the runbook makes them there, and the alarms and dashboard watch them. Null means the provider's Region only. The caller policies hold in every Region either way."
+  type        = list(string)
+  default     = null
+}
+
+variable "mantle_owner_tag_key" {
+  description = "Tag key that names a Mantle project's owner. The caller policies allow inference only in projects where it names the caller."
+  type        = string
+  default     = "BedrockMantleOwner"
 }
 
 variable "mantle_project_parameter_prefix" {

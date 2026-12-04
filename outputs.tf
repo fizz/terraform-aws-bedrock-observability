@@ -43,9 +43,14 @@ output "mantle_owners_by_project_id" {
   value       = one(module.mantle_attribution[*].owners_by_project_id)
 }
 
-output "mantle_unattributed_alarm_arn" {
-  description = "ARN of the alarm on Mantle traffic in the default project."
-  value       = one(module.mantle_attribution[*].unattributed_alarm_arn)
+output "mantle_unattributed_alarm_arns" {
+  description = "ARN of the alarm on Mantle traffic in the default project, per Region."
+  value       = one(module.mantle_attribution[*].unattributed_alarm_arns)
+}
+
+output "mantle_project_ids" {
+  description = "Mantle project ID per owner, then per Region."
+  value       = one(module.mantle_attribution[*].project_ids)
 }
 
 output "mantle_project_runbook_name" {

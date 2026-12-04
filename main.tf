@@ -30,6 +30,8 @@ module "mantle_attribution" {
   count  = var.create_mantle_attribution ? 1 : 0
 
   projects                   = var.mantle_projects
+  regions                    = var.mantle_regions
+  owner_tag_key              = var.mantle_owner_tag_key
   project_parameter_prefix   = var.mantle_project_parameter_prefix
   unattributed_alarm_actions = var.mantle_unattributed_alarm_actions
   create_dashboard           = var.create_mantle_dashboard
@@ -42,5 +44,7 @@ module "mantle_project_runbook" {
 
   parameter_prefix = var.mantle_project_parameter_prefix
   owners           = var.mantle_project_owners
+  regions          = var.mantle_regions
+  owner_tag_key    = var.mantle_owner_tag_key
   tags             = var.tags
 }

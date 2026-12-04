@@ -3,6 +3,10 @@
 # Commercial Regions only: the CloudFormation type AWS::BedrockMantle::Project
 # is not registered in GovCloud. There, use the mantle-project-runbook
 # submodule, which writes the same Parameter Store paths.
+#
+# The awscc provider has no per-resource Region, so the projects go in the
+# provider's Region. Call this module once per Region with an aliased awscc
+# provider for each.
 
 terraform {
   required_version = ">= 1.7"
@@ -50,6 +54,12 @@ variable "parameter_prefix" {
   }
 }
 
+variable "owner_tag_key" {
+  description = "Tag key that names a project's owner. Must match the key the mantle-attribution policies match on."
+  type        = string
+  default     = "BedrockMantleOwner"
+}
+
 variable "tags" {
   description = "Tags applied to every project and parameter."
   type        = map(string)
@@ -64,7 +74,7 @@ resource "awscc_bedrockmantle_project" "this" {
   for_each = var.owners
 
   name = "${var.project_name_prefix}${each.key}"
-  tags = [for key, value in merge(var.tags, { Owner = each.key }) : { key = key, value = value }]
+  tags = [for key, value in merge(var.tags, { (var.owner_tag_key) = each.key }) : { key = key, value = value }]
 }
 
 resource "aws_ssm_parameter" "project_id" {

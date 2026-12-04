@@ -48,9 +48,10 @@ mock_provider "aws" {
     }
   }
 
-  mock_data "aws_ssm_parameter" {
+  mock_data "aws_ssm_parameters_by_path" {
     defaults = {
-      insecure_value = "proj_fromparameterstore"
+      names  = ["/bedrock-mantle/projects/bob"]
+      values = ["proj_fromparameterstore"]
     }
   }
 }
@@ -269,7 +270,7 @@ run "trail_without_logs_by_default" {
   }
 }
 
-run "mantle_caller_policy_denies_other_projects" {
+run "mantle_caller_policy_fences_by_owner_tag" {
   command = plan
 
   module {
@@ -278,29 +279,119 @@ run "mantle_caller_policy_denies_other_projects" {
 
   variables {
     projects = {
-      alice = { project_id = "proj_alice", principal_arns = ["arn:aws:iam::111122223333:role/alice"] }
+      alice = { project_ids = { "us-east-1" = "proj_alice" }, principal_arns = ["arn:aws:iam::111122223333:role/alice"] }
       bob   = { principal_arns = ["arn:aws:iam::111122223333:role/bob"] }
     }
   }
 
   assert {
-    condition     = jsondecode(output.caller_policies["alice"]).Statement[0].NotResource[0] == "arn:aws:bedrock-mantle:us-east-1:111122223333:project/proj_alice"
-    error_message = "Alice's policy must deny inference outside her own project."
+    condition = (
+      jsondecode(output.caller_policies["alice"]).Statement[0].Effect == "Deny" &&
+      jsondecode(output.caller_policies["alice"]).Statement[0].Resource == "*" &&
+      jsondecode(output.caller_policies["alice"]).Statement[0].Condition.StringNotEquals["aws:ResourceTag/BedrockMantleOwner"] == "alice"
+    )
+    error_message = "Alice's policy must deny inference in any project, in any Region, not tagged with her name."
   }
 
   assert {
-    condition     = jsondecode(output.caller_policies["alice"]).Statement[0].Effect == "Deny"
-    error_message = "The caller policy must be a Deny."
+    condition     = !strcontains(output.caller_policies["alice"], "us-east-1") && !strcontains(output.caller_policies["alice"], "NotResource")
+    error_message = "The caller policy must not name a Region or a project ARN."
   }
 
   assert {
-    condition     = output.project_arns["bob"] == "arn:aws:bedrock-mantle:us-east-1:111122223333:project/proj_fromparameterstore"
-    error_message = "An owner without project_id must read it from Parameter Store."
+    condition = anytrue([
+      for statement in jsondecode(output.caller_policies["alice"]).Statement :
+      statement.Effect == "Deny" &&
+      contains(statement.Action, "bedrock-mantle:TagResource") &&
+      contains(statement.Action, "bedrock-mantle:UntagResource") &&
+      contains(statement.Action, "bedrock-mantle:CreateProject") &&
+      statement.Condition["ForAnyValue:StringEquals"]["aws:TagKeys"][0] == "BedrockMantleOwner"
+    ])
+    error_message = "A caller must not set or remove the owner tag."
   }
 
   assert {
-    condition     = aws_cloudwatch_metric_alarm.unattributed.dimensions["Project"] == "default"
+    condition     = output.project_arns["bob"]["us-east-1"] == "arn:aws:bedrock-mantle:us-east-1:111122223333:project/proj_fromparameterstore"
+    error_message = "A Region without a project ID must read it from Parameter Store."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.unattributed["us-east-1"].dimensions["Project"] == "default"
     error_message = "The unattributed alarm must watch the default project."
+  }
+}
+
+run "mantle_attribution_many_regions" {
+  command = plan
+
+  module {
+    source = "./modules/mantle-attribution"
+  }
+
+  variables {
+    regions = ["us-gov-east-1", "us-gov-west-1"]
+    projects = {
+      alice = { project_ids = { "us-gov-east-1" = "proj_alice_east", "us-gov-west-1" = "proj_alice_west" }, principal_arns = [] }
+    }
+  }
+
+  assert {
+    condition     = length(aws_cloudwatch_metric_alarm.unattributed) == 2 && aws_cloudwatch_metric_alarm.unattributed["us-gov-west-1"].region == "us-gov-west-1"
+    error_message = "One unattributed alarm per Region, in that Region."
+  }
+
+  assert {
+    condition     = output.project_ids["alice"]["us-gov-west-1"] == "proj_alice_west" && length(output.owners_by_project_id) == 2
+    error_message = "Each Region's project maps back to its owner."
+  }
+
+  assert {
+    condition     = output.owners_by_project_id["proj_alice_west"].region == "us-gov-west-1"
+    error_message = "The join output names the project's Region."
+  }
+}
+
+run "mantle_owner_without_project_yet" {
+  command = plan
+
+  module {
+    source = "./modules/mantle-attribution"
+  }
+
+  variables {
+    projects = {
+      carol = { principal_arns = [] }
+    }
+  }
+
+  assert {
+    condition     = jsondecode(output.caller_policies["carol"]).Statement[0].Condition.StringNotEquals["aws:ResourceTag/BedrockMantleOwner"] == "carol"
+    error_message = "An owner whose project does not exist yet still gets the fence, so one apply is enough."
+  }
+
+  assert {
+    condition     = length(output.owners_by_project_id) == 0 && length(output.project_ids["carol"]) == 0
+    error_message = "An owner with no stored project ID is left out of the join until its project exists."
+  }
+}
+
+run "mantle_custom_owner_tag_key" {
+  command = plan
+
+  module {
+    source = "./modules/mantle-attribution"
+  }
+
+  variables {
+    owner_tag_key = "team:owner"
+    projects = {
+      alice = { project_ids = { "us-east-1" = "proj_alice" }, principal_arns = [] }
+    }
+  }
+
+  assert {
+    condition     = jsondecode(output.caller_policies["alice"]).Statement[0].Condition.StringNotEquals["aws:ResourceTag/team:owner"] == "alice"
+    error_message = "The fence must match the configured tag key."
   }
 }
 
@@ -313,8 +404,8 @@ run "mantle_shared_project_rejected" {
 
   variables {
     projects = {
-      alice = { project_id = "proj_same", principal_arns = [] }
-      bob   = { project_id = "proj_same", principal_arns = [] }
+      alice = { project_ids = { "us-east-1" = "proj_same" }, principal_arns = [] }
+      bob   = { project_ids = { "us-east-1" = "proj_same" }, principal_arns = [] }
     }
   }
 
@@ -330,7 +421,23 @@ run "mantle_default_project_rejected" {
 
   variables {
     projects = {
-      alice = { project_id = "default", principal_arns = [] }
+      alice = { project_ids = { "us-east-1" = "default" }, principal_arns = [] }
+    }
+  }
+
+  expect_failures = [var.projects]
+}
+
+run "mantle_bad_owner_name_rejected" {
+  command = plan
+
+  module {
+    source = "./modules/mantle-attribution"
+  }
+
+  variables {
+    projects = {
+      "Alice Smith" = { principal_arns = [] }
     }
   }
 
@@ -346,25 +453,58 @@ run "mantle_project_runbook" {
 
   assert {
     condition     = strcontains(aws_iam_role.automation.assume_role_policy, "arn:aws:ssm:us-east-1:111122223333:automation-execution/*")
-    error_message = "The runbook role must trust only automation executions in this account and Region."
+    error_message = "The runbook role must trust only automation executions in this account."
   }
 
   assert {
     condition = alltrue([
-      for action in ["bedrock-mantle:ListProjects", "bedrock-mantle:CreateProject", "bedrock-mantle:ListTagsForResource"] :
+      for action in ["bedrock-mantle:ListProjects", "bedrock-mantle:CreateProject", "bedrock-mantle:UpdateProject", "bedrock-mantle:TagResource", "bedrock-mantle:ListTagsForResource"] :
       contains(jsondecode(aws_iam_role_policy.automation.policy).Statement[0].Action, action)
     ])
-    error_message = "The runbook role needs ListProjects, CreateProject and ListTagsForResource."
+    error_message = "The runbook role needs to list, create and tag projects."
   }
 
   assert {
-    condition     = jsondecode(aws_iam_role_policy.automation.policy).Statement[1].Resource == "arn:aws:ssm:us-east-1:111122223333:parameter/bedrock-mantle/projects/*"
+    condition     = jsondecode(aws_iam_role_policy.automation.policy).Statement[1].Resource == ["arn:aws:ssm:us-east-1:111122223333:parameter/bedrock-mantle/projects/*"]
     error_message = "The runbook may write only under the project parameter prefix."
   }
 
   assert {
-    condition     = yamldecode(aws_ssm_document.this.content).mainSteps[0].action == "aws:executeScript"
+    condition     = yamldecode(aws_ssm_document.this["us-east-1"].content).mainSteps[0].action == "aws:executeScript"
     error_message = "The runbook must run a script step, not a Lambda."
+  }
+
+  assert {
+    condition     = yamldecode(aws_ssm_document.this["us-east-1"].content).mainSteps[0].inputs.InputPayload.OwnerTagKey == "BedrockMantleOwner"
+    error_message = "The runbook must tag projects with the owner tag key."
+  }
+}
+
+run "mantle_project_runbook_many_regions" {
+  command = plan
+
+  module {
+    source = "./modules/mantle-project-runbook"
+  }
+
+  variables {
+    regions = ["us-gov-east-1", "us-gov-west-1"]
+    owners  = ["alice", "bob"]
+  }
+
+  assert {
+    condition     = length(aws_ssm_document.this) == 2 && aws_ssm_document.this["us-gov-west-1"].region == "us-gov-west-1"
+    error_message = "One runbook per Region, in that Region."
+  }
+
+  assert {
+    condition     = length(aws_ssm_association.owner) == 4 && aws_ssm_association.owner["alice@us-gov-west-1"].region == "us-gov-west-1"
+    error_message = "One association per owner in each Region."
+  }
+
+  assert {
+    condition     = length(jsondecode(aws_iam_role_policy.automation.policy).Statement[0].Resource) == 2
+    error_message = "The one role may manage projects in each listed Region."
   }
 }
 
@@ -377,25 +517,26 @@ run "mantle_shared_role_policy" {
 
   variables {
     projects = {
-      alice = { project_id = "proj_alice", session_name = "alice", principal_arns = [] }
-      bob   = { project_id = "proj_bob", session_name = "bob", principal_arns = [] }
-      batch = { project_id = "proj_batch", principal_arns = ["arn:aws:iam::111122223333:role/batch"] }
+      alice = { project_ids = { "us-east-1" = "proj_alice" }, session_name = "alice", principal_arns = [] }
+      bob   = { project_ids = { "us-east-1" = "proj_bob" }, session_name = "bob", principal_arns = [] }
+      batch = { project_ids = { "us-east-1" = "proj_batch" }, principal_arns = ["arn:aws:iam::111122223333:role/batch"] }
     }
   }
 
   assert {
-    condition     = length(jsondecode(output.shared_role_policy).Statement) == 3
-    error_message = "One Deny per owner with a session name, and one for every other session."
+    condition     = length(jsondecode(output.shared_role_policy).Statement) == 4
+    error_message = "One Deny per owner with a session name, one for every other session, and one guarding the owner tag."
   }
 
   assert {
     condition = anytrue([
       for statement in jsondecode(output.shared_role_policy).Statement :
       statement.Effect == "Deny" &&
-      try(statement.NotResource[0], "") == "arn:aws:bedrock-mantle:us-east-1:111122223333:project/proj_alice" &&
-      try(statement.Condition.StringLike["aws:userid"], "") == "*:alice"
+      try(statement.Resource, "") == "*" &&
+      try(statement.Condition.StringLike["aws:userid"], "") == "*:alice" &&
+      try(statement.Condition.StringNotEquals["aws:ResourceTag/BedrockMantleOwner"], "") == "alice"
     ])
-    error_message = "Alice's session must be denied inference outside her own project."
+    error_message = "Alice's session must be denied inference in any project not tagged with her name."
   }
 
   assert {
@@ -409,7 +550,7 @@ run "mantle_shared_role_policy" {
   }
 
   assert {
-    condition     = !strcontains(output.shared_role_policy, "proj_batch")
+    condition     = !strcontains(output.shared_role_policy, "batch")
     error_message = "An owner without a session name has its own role and stays out of the shared policy."
   }
 }
@@ -423,7 +564,7 @@ run "mantle_shared_role_policy_null_without_sessions" {
 
   variables {
     projects = {
-      batch = { project_id = "proj_batch", principal_arns = [] }
+      batch = { project_ids = { "us-east-1" = "proj_batch" }, principal_arns = [] }
     }
   }
 
@@ -442,8 +583,8 @@ run "mantle_duplicate_session_rejected" {
 
   variables {
     projects = {
-      alice  = { project_id = "proj_alice", session_name = "alice", principal_arns = [] }
-      alice2 = { project_id = "proj_alice2", session_name = "alice", principal_arns = [] }
+      alice  = { project_ids = { "us-east-1" = "proj_alice" }, session_name = "alice", principal_arns = [] }
+      alice2 = { project_ids = { "us-east-1" = "proj_alice2" }, session_name = "alice", principal_arns = [] }
     }
   }
 
@@ -467,7 +608,7 @@ run "mantle_project_runbook_owners" {
   }
 
   assert {
-    condition     = aws_ssm_association.owner["alice"].parameters["Owner"] == "alice" && aws_ssm_association.owner["alice"].name == "BedrockMantleEnsureProject"
+    condition     = aws_ssm_association.owner["alice@us-east-1"].parameters["Owner"] == "alice" && aws_ssm_association.owner["alice@us-east-1"].name == "BedrockMantleEnsureProject"
     error_message = "The association runs the runbook with the owner's name."
   }
 }

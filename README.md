@@ -78,42 +78,48 @@ Bedrock Mantle splits the record in two:
 
 The project is the join key. A call names its project in the `OpenAI-Project` header. A call without the header lands in the project `default`, where no caller can be named. So the module works like this:
 
-1. Each caller gets one project. The `mantle-projects` submodule creates them with Terraform (commercial Regions). The `mantle-project-runbook` submodule creates them with an SSM Automation runbook (every partition, GovCloud included). Both write the project ID to Parameter Store at `/bedrock-mantle/projects/<owner>`.
-2. `mantle_projects` lists the owners. A null `project_id` is read from Parameter Store.
-3. The `mantle_caller_policies` output holds one Deny per owner: `bedrock-mantle:CreateInference` with `NotResource` set to the owner's project. Attach it to the owner's principals. A Deny wins over any Allow, so the owner's calls can only land in the owner's project.
+1. Each caller gets one project in each Region in `mantle_regions`. The project carries the tag `BedrockMantleOwner = <owner>`. The `mantle-project-runbook` submodule creates the projects with an SSM Automation runbook (every partition, GovCloud included). The `mantle-projects` submodule creates them with Terraform (commercial Regions). Both write the project ID to Parameter Store at `/bedrock-mantle/projects/<owner>` in the project's Region.
+2. `mantle_projects` lists the owners. A Region missing from an owner's `project_ids` is read from Parameter Store in that Region.
+3. The `mantle_caller_policies` output holds one Deny per owner. It denies `bedrock-mantle:CreateInference` in any project, in any Region, unless the project's owner tag names that owner. Attach it to the owner's principals. A Deny wins over any Allow, so the owner's calls can only land in the owner's projects. An untagged project, `default` included, fails the condition, so the fence fails closed.
+   The same policy denies `CreateProject`, `TagResource` and `UntagResource` with the owner tag key. Only the runbook role sets the tag, so no caller can claim another owner's project.
    When several owners share one role, such as the users of one IAM Identity Center permission set, give each owner a `session_name` and attach `mantle_shared_role_policy` to the role instead. Each owner's Deny applies only to sessions whose `aws:userid` ends in `:<session_name>`. One more Deny stops every other session on the role, so a user with no project cannot call Mantle. Identity Center sets the session name to the user name.
-4. An alarm fires on any inference in the `default` project. That traffic is unattributed.
-5. An optional dashboard shows tokens per project and model.
+4. An alarm in each Region fires on any inference in the `default` project. That traffic is unattributed.
+5. An optional dashboard shows tokens per owner, Region and model.
+
+The policies name no Region and no project ID. Adding a Region means adding it to `mantle_regions`; the policies do not change.
 
 ```hcl
 module "bedrock_observability" {
   source  = "fizz/bedrock-observability/aws"
-  version = "~> 1.1"
+  version = "~> 2.0"
 
   create_mantle_project_runbook = true # GovCloud: Terraform cannot create projects there
   trail_to_cloudwatch_logs      = true
 
+  mantle_regions        = ["us-gov-east-1", "us-gov-west-1"]
+  mantle_project_owners = ["alice"]
   mantle_projects = {
-    alice = { principal_arns = ["arn:aws:iam::111122223333:role/alice"] } # ID from Parameter Store
+    alice = { principal_arns = ["arn:aws:iam::111122223333:role/alice"] } # IDs from Parameter Store
   }
-  mantle_unattributed_alarm_actions = [aws_sns_topic.alerts.arn]
 }
 ```
 
-`mantle_project_owners` makes the apply create the projects: one State Manager association per owner runs the runbook once. Apply again so the module reads the IDs. To run the runbook by hand instead:
+`mantle_project_owners` makes the apply create the projects: one State Manager association per owner and Region runs the runbook once. One apply is enough. The policies need no project ID, and an owner whose project does not exist yet joins the alarm and the dashboard on the next plan. To run the runbook by hand instead:
 
 ```sh
-aws ssm start-automation-execution --document-name BedrockMantleEnsureProject --parameters Owner=alice
+aws ssm start-automation-execution --region us-gov-west-1 --document-name BedrockMantleEnsureProject --parameters Owner=alice
 ```
 
-The runbook is idempotent. It reuses an active project named `owner-<owner>`, and creates one only when none exists. It runs as its own role, which may list and create projects and write only under the parameter prefix. There is no Lambda function.
+The runbook is idempotent. It reuses an active project named `owner-<owner>`, and creates one only when none exists. It adds the owner tag to a project that lacks it. It runs as one global role, which may list, create and tag projects in the listed Regions and write only under the parameter prefix. There is no Lambda function.
 
-`mantle-projects` needs the `hashicorp/awscc` provider, so the root module does not call it. Call it directly:
+`mantle_unattributed_alarm_actions` go to every Region's alarm. An SNS action must be in the alarm's Region, so with several Regions call the `mantle-attribution` submodule once per Region instead, or leave the actions empty.
+
+`mantle-projects` needs the `hashicorp/awscc` provider, so the root module does not call it. The awscc provider has no per-resource Region, so call it once per Region with an aliased provider:
 
 ```hcl
 module "mantle_projects" {
   source  = "fizz/bedrock-observability/aws//modules/mantle-projects"
-  version = "~> 1.1"
+  version = "~> 2.0"
 
   owners = ["alice", "bob"]
 }
@@ -139,7 +145,7 @@ With `trail_to_cloudwatch_logs = true`, two saved queries read the trail's log g
 - Invocation logging has no organization-wide switch. It runs per account and Region. For the organization view, add a CUR 2.0 export in the management account with IAM principal data included. It gives dollars per principal across member accounts, Marketplace model charges included, about a day late. The invocation log adds the model, token and Region detail that the bill lacks.
 - Mantle metrics appear within a few minutes of a call. Token counts per project are exact.
 - Listing Mantle projects also needs `bedrock-mantle:ListTagsForResource` on the projects. The runbook role has it.
-- The alarm and the runbook are per account and Region. Create them in one stack only.
+- The alarms and the runbook documents are per account and Region, and the runbook role is per account. Create them in one stack only.
 - If you supply `kms_key_arn`, the key policy must already allow `logs.<region>.amazonaws.com`, with an `ArnLike` condition on `kms:EncryptionContext:aws:logs:arn` that matches the log group ARN.
 
 ## Use with a spend-limit module
@@ -168,7 +174,9 @@ Only one module may write the invocation logging configuration in each account a
 | `trail_log_group_name` | string | `"/aws/cloudtrail/bedrock-data-events"` | The trail's log group. |
 | `trail_log_retention_days` | number | `90` | Retention of the trail's log group. |
 | `create_mantle_attribution` | bool | `true` | Create the default-project alarm and the caller policy outputs. |
-| `mantle_projects` | map(object) | `{}` | Owner => `{ project_id = optional(string), session_name = optional(string), principal_arns = list(string) }`. |
+| `mantle_projects` | map(object) | `{}` | Owner => `{ project_ids = optional(map(string)), session_name = optional(string), principal_arns = list(string) }`. `project_ids` maps Region to project ID. |
+| `mantle_regions` | list(string) | `null` | Regions with owner projects, alarms and dashboard widgets. Null means the provider's Region. |
+| `mantle_owner_tag_key` | string | `"BedrockMantleOwner"` | Tag key that names a project's owner. |
 | `mantle_project_parameter_prefix` | string | `"/bedrock-mantle/projects"` | Parameter Store path of project IDs. |
 | `mantle_unattributed_alarm_actions` | list(string) | `[]` | Actions for the default-project alarm. |
 | `create_mantle_dashboard` | bool | `false` | Dashboard of tokens per project. |
@@ -189,8 +197,9 @@ Only one module may write the invocation logging configuration in each account a
 | `trail_log_group_name` | Trail log group, or null without Logs delivery. |
 | `mantle_caller_policies` | Deny policy JSON per Mantle owner. |
 | `mantle_shared_role_policy` | Deny policy JSON for a role the session-named owners share, or null. |
-| `mantle_owners_by_project_id` | Owner and principals per Mantle project ID. |
-| `mantle_unattributed_alarm_arn` | Default-project alarm ARN. |
+| `mantle_owners_by_project_id` | Owner, Region and principals per Mantle project ID. |
+| `mantle_project_ids` | Project ID per owner, then per Region. |
+| `mantle_unattributed_alarm_arns` | Default-project alarm ARN per Region. |
 | `mantle_project_runbook_name` | Runbook name, or null. |
 
 ## Requirements

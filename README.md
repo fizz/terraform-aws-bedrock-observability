@@ -24,7 +24,7 @@ provider "aws" {
 
 module "bedrock_observability" {
   source  = "fizz/bedrock-observability/aws"
-  version = "~> 0.1"
+  version = "~> 1.0"
 }
 
 # Logging in a second Region. The trail is already multi-Region, so this
@@ -36,7 +36,7 @@ provider "aws" {
 
 module "bedrock_logging_us_west_2" {
   source  = "fizz/bedrock-observability/aws//modules/invocation-logging"
-  version = "~> 0.1"
+  version = "~> 1.0"
 
   providers = {
     aws = aws.us_west_2
